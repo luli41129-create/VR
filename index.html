@@ -8,9 +8,10 @@ body{margin:0;overflow:hidden;background:#1b2233;color:#f3e6c8;font:15px Georgia
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 </head><body>
-<div id="help">Desktop: click to look, WASD move, left click swing, G drop or grab sword, R restart.<br>Quest: grip to hold, left stick move, right stick turn, A restarts.</div>
+<div id="help">Desktop: click to look, WASD move, left click swing, G drop or grab sword, E rip off a part, R restart.<br>Quest: grip to hold, left stick move, right stick turn, A restarts.</div>
 <script type="module">
 import * as THREE from 'three';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {VRButton} from 'three/addons/webxr/VRButton.js';
 const V=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z), UP=V(0,1,0), R=11;
 
@@ -65,29 +66,45 @@ const pt=(o,z)=>o.localToWorld(V(0,0,z));
 // hands
 const hands=[0,1].map(i=>{const grip=renderer.xr.getControllerGrip(i);rig.add(grip);const h={grip,fingers:[],was:false,last:V(),vel:V()};
 
- const c=renderer.xr.getController(i);rig.add(c);c.addEventListener('connected',e=>{h.src=e.data;gauntlet(h,e.data.handedness==='left'?-1:1)});c.addEventListener('disconnected',()=>{h.src=null;if(holder===h)holder=null});return h});
+ const c=renderer.xr.getController(i);rig.add(c);c.addEventListener('connected',e=>{h.src=e.data;gauntlet(h,e.data.handedness==='left'?-1:1)});c.addEventListener('disconnected',()=>{release(h);h.was=false;h.src=null;if(holder===h)holder=null});return h});
 const buzz=(s,ms)=>holder?.src?.gamepad?.hapticActuators?.[0]?.pulse(s,ms);
 
 // enemy: joints with verlet ragdoll
 // 0 head,1 chest,2 hip,3 Lelbow,4 Lhand,5 Relbow,6 Rhand,7 Lknee,8 Lfoot,9 Rknee,10 Rfoot,11 Lshoulder,12 Rshoulder
 let foe,debris=[];
-function makeFoe(){
- const f={hp:100,pos:V(0,0,-3),yaw:0,state:'move',t:0,cool:1,phase:0,side:1,dead:false,hand:V(-.3,1.15,.4),dir:V(0,.9,.4),p:[],prev:[],bones:[],armor:[],links:[],hitDone:false,hitCool:0,spd:1,dmg:14,windup:.8,guard:.38,gone:4};
+let AM;
+const KINDS=[{plate:0x9c3424,metal:0x6a7282,trim:0xd29e42,core:0xff3a14,hp:1,spd:1,w:1},{plate:0xa8762e,metal:0x55443a,trim:0xe8c468,core:0xff8a1c,hp:1.3,spd:.85,w:1.28},{plate:0x343a50,metal:0x98a2b4,trim:0xa8352c,core:0xff5a10,hp:.8,spd:1.2,w:.8}];
+function am(){if(!AM){const map=canvasTex(256,(g,n)=>{g.fillStyle='#d4d4d4';g.fillRect(0,0,n,n);for(let i=0;i<700;i++){g.strokeStyle=Math.random()<.5?'rgba(255,255,255,.7)':'rgba(30,20,15,.35)';g.lineWidth=rnd(.5,1.5);g.beginPath();const x=rnd(0,n),y=rnd(0,n);g.moveTo(x,y);g.lineTo(x+rnd(-24,24),y+rnd(-6,6));g.stroke()}});AM=new THREE.MeshPhongMaterial({map,vertexColors:true,specular:0xbfc8e0,shininess:55,emissive:0x0c0a0e});shared.add(AM)}return AM}
+function P(g,color,x=0,y=0,z=0,rx=0,rz=0){g.rotateX(rx);g.rotateZ(rz);g.translate(x,y,z);const c=new THREE.Color(color),a=new Float32Array(g.attributes.position.count*3);for(let i=0;i<a.length;i+=3)c.toArray(a,i);g.setAttribute('color',new THREE.BufferAttribute(a,3));return g}
+const B=(w,h,d)=>new THREE.BoxGeometry(w,h,d),C=(a,b,h,n=10)=>new THREE.CylinderGeometry(a,b,h,n),S=(r,part=Math.PI)=>new THREE.SphereGeometry(r,10,7,0,Math.PI*2,0,part),T=(r,t)=>new THREE.TorusGeometry(r,t,5,12);
+const merged=(parts,p=scene)=>{const m=new THREE.Mesh(mergeGeometries(parts),am());parts.forEach(g=>g.dispose());p.add(m);return m};
+const bolts=(c,pts)=>pts.map(([x,y,z])=>P(C(.013,.016,.014,6),c,x,y,z,Math.PI/2));
+function makeFoe(kind=KINDS[0]){
+ const f={kind,anim:rnd(0,9),lean:0,flinch:0,walk:0,stumps:[],hp:100,pos:V(0,0,-3),yaw:0,state:'move',t:0,cool:1,phase:0,side:1,dead:false,hand:V(-.3,1.15,.4),dir:V(0,.9,.4),p:[],prev:[],bones:[],armor:[],links:[],hitDone:false,hitCool:0,spd:1,dmg:14,windup:.8,guard:.38,gone:5};
  for(let i=0;i<13;i++){f.p.push(V());f.prev.push(V())}
- const bone=(name,a,b,r,m,life)=>{const g=new THREE.Group();const c=new THREE.Mesh(new THREE.CylinderGeometry(r,r*.8,1,8),m);g.add(c);scene.add(g);const o={name,a,b,r,g,c,life,free:false};f.bones.push(o);return o};
- bone('torso',2,1,.17,M.iron,999);const head=bone('head',1,0,.07,M.iron,45);
- bone('armL',11,3,.065,M.brass,40);bone('foreL',3,4,.055,M.iron,40);bone('armR',12,5,.065,M.brass,40);bone('foreR',5,6,.055,M.iron,40);
- for(const[a,b]of[[2,7],[7,8],[2,9],[9,10]])bone('leg',a,b,.075,M.iron,999);
- const skull=new THREE.Mesh(new THREE.SphereGeometry(.13,12,8),M.iron);scene.add(skull);box(.14,.03,.02,M.eye,0,0,.125,skull);f.skull=skull;
- const armor=(b,mesh,off)=>{scene.add(mesh);f.armor.push({bone:f.bones[b],mesh,off,life:25})};
- armor(0,box(.42,.42,.34,M.rust),0);
- armor(1,new THREE.Mesh(new THREE.ConeGeometry(.18,.2,10),M.rust),.6);
- for(const b of[2,4])armor(b,new THREE.Mesh(new THREE.SphereGeometry(.11,10,8),M.rust),-.45);
+ const{plate,metal,trim,core,w}=kind,dk=0x2a2a32;
+ const bone=(name,a,b,r,len,life,extra=[])=>{const parts=[P(C(r*.6,r*.5,len,8),metal),P(C(.014,.014,len*.8,6),trim,r*.75,0,0),P(C(.008,.008,len*.8,6),dk,-r*.75,0,-.02),P(S(r*.85),dk,0,len/2,0),P(T(r*.7,.012),trim,0,len*.3,0,Math.PI/2),...extra];parts.forEach(g=>g.scale(1,1/len,1));
+  const g=new THREE.Group();scene.add(g);const o={name,a,b,r,g,c:merged(parts,g),life,free:false,z:V(0,0,1)};f.bones.push(o)};
+ bone('torso',2,1,.17*w,.5,999,[P(C(.19*w,.11,.24,8),metal,0,.12,0),P(C(.13,.15*w,.1,8),dk,0,-.2,0),...[-.09,-.03,.03].map(y=>P(T(.085,.014),metal,0,y,0,Math.PI/2))]);
+ bone('head',1,0,.07,.27,45);
+ for(const[n,a,b]of[['armL',11,3],['foreL',3,4],['armR',12,5],['foreR',5,6]])bone(n,a,b,.07*w,.34,40,n[0]==='f'?[P(B(.09,.08,.09),dk,0,.19,0)]:[]);
+ for(const[a,b,foot]of[[2,7],[7,8,1],[2,9],[9,10,1]])bone('leg',a,b,.085*w,.45,999,foot?[P(B(.14,.08,.25),metal,0,.22,.06)]:[]);
+ f.skull=merged([P(S(.12),metal),P(B(.17,.07,.1),dk,0,-.07,.06),P(B(.19,.05,.05),trim,0,.045,.1),...[-.04,0,.04].map(x=>P(B(.012,.06,.012),metal,x,-.075,.115)),...bolts(trim,[[-.095,0,.08],[.095,0,.08]])]);
+ const eye=new THREE.MeshBasicMaterial({color:core});for(const x of w<1?[0]:[-.042,.042]){box(w<1?.13:.035,.022,.02,eye,x,0,.115,f.skull);glow(core,.13,f.skull).position.set(x,0,.13)}
+ const armor=(i,off,parts)=>{const a={bone:f.bones[i],mesh:merged(parts),off,life:25};f.armor.push(a);return a.mesh};
+ const chest=armor(0,.18,[P(C(.24*w,.17*w,.3,6),plate,0,0,.03),P(B(.03,.3,.04),trim,0,0,.235*w),P(T(.07,.018),trim,0,.04,.235*w),P(C(.12,.16*w,.07,8),trim,0,.18,0),...bolts(trim,[[-.13,.11,.22*w],[.13,.11,.22*w],[-.1,-.11,.18*w],[.1,-.11,.18*w]])]);
+ box(.075,.075,.03,new THREE.MeshBasicMaterial({color:core}),0,.04,.24*w,chest).rotation.z=.785;glow(core,.4,chest).position.set(0,.04,.27*w);
+ const horns=w>1?[P(B(.035,.11,.26),trim,0,.13,0)]:[-1,1].map(x=>P(new THREE.ConeGeometry(.035,w<1?.2:.32,6),trim,x*.16,.07,0,0,-x*(w<1?.35:.85)));
+ armor(1,.6,[P(S(.155,1.5),plate,0,-.03,0),P(T(.15,.016),trim,0,-.025,0,Math.PI/2),P(B(.03,.13,.03),plate,0,-.07,.145),...horns,...bolts(trim,[[-.08,.02,.135],[.08,.02,.135]])]);
+ for(const i of[2,4])armor(i,-.42,[P(S(.13*w,1.7),plate,0,0,0,Math.PI),P(T(.125*w,.015),trim,0,.02,0,Math.PI/2),P(new THREE.ConeGeometry(.03,w>1?.16:.1,6),trim,0,-.15*w,0,Math.PI),...bolts(trim,[[0,-.03,.12*w]])]);
+ for(const i of[3,5,7,9])armor(i,.05,[P(C(.085*w,.065*w,i<6?.22:.3,8),plate),P(T(.082*w,.012),trim,0,-.08,0,Math.PI/2),P(B(.022,i<6?.2:.28,.02),trim,0,0,.078*w),...bolts(trim,[[.045,-.06,.065*w],[-.045,-.06,.065*w]])]);
+ if(w===1){const c=new THREE.Mesh(new THREE.PlaneGeometry(.5,.9),new THREE.MeshLambertMaterial({color:0x8a0e18,side:THREE.DoubleSide}));c.position.set(0,-.3,-.25);c.rotation.x=.14;chest.add(c)}
  f.weapon=makeSword(M.iron);return f}
 const local=(f,x,y,z)=>V(x,y,z).applyAxisAngle(UP,f.yaw).add(f.pos);
-function pose(f){const s=Math.sin(f.phase)*.22,h=f.hand;
- const J=[[0,1.72,0],[0,1.45,0],[0,.95,0],[.4,1.12,.08],[.3,1.1,.32],[(h.x-.27)/2-.1,(h.y+1.45)/2-.1,h.z/2],[h.x,h.y,h.z],[.14,.5,s/2+.04],[.15,.06,s],[-.14,.5,-s/2+.04],[-.15,.06,-s],[.27,1.45,0],[-.27,1.45,0]];
- const taken=new Set(f.links.flatMap(l=>[l[0],l[1]]));
+function pose(f){const a=f.walk,s=Math.sin(f.phase),c=Math.cos(f.phase),l=f.lean-f.flinch*.22,y=Math.abs(c)*.045*a+Math.sin(f.anim*2.1)*.012,h=f.hand,sw=s*.1*a;
+ const foot=k=>[k*.15,.06+Math.max(0,c*k)*.13*a,s*k*.26*a],knee=k=>[k*.14,.5+y/2+Math.max(0,c*k)*.07*a,s*k*.13*a+.09];
+ const J=[[sw*.2,1.72+y,l*1.35],[sw*.2,1.45+y,l],[0,.95+y,0],[.42,1.14+y,l*.6-sw],[.32,1.08+y,.3-sw*1.5],[(h.x-.27)/2-.11,(h.y+1.45)/2-.08,(h.z+l)/2],[h.x,h.y+y,h.z+l*.5],knee(1),foot(1),knee(-1),foot(-1),[.29,1.45+y,l+sw*.5],[-.29,1.45+y,l-sw*.5]];
+ const taken=new Set(f.links.flatMap(k=>[k[0],k[1]]));
  J.forEach((j,i)=>{if(taken.has(i))return;f.prev[i].copy(f.p[i]);f.p[i].copy(local(f,...j))})}
 function free(f,bones){ // switch joints to physics
  const set=new Set(bones.flatMap(b=>[b.a,b.b]));bones.forEach(b=>b.free=true);
@@ -97,14 +114,43 @@ function sever(f,names){const bs=f.bones.filter(b=>names.includes(b.name)&&!b.fr
 function die(f){if(f.dead)return;f.dead=true;if(!f.bones[5].free)drop(f.weapon,V());const rest=f.bones.filter(b=>!b.free);free(f,rest);
  for(const[a,b]of[[1,11],[1,12],[11,12],[2,11],[2,12],[1,7],[1,9]])f.links.push([a,b,f.p[a].distanceTo(f.p[b])]);
  f.prev[1].addScaledVector(sv,-.008);kills++;hud()}
-function drop(obj,v){debris.push({obj,v:v.clone(),life:6})}
-function physics(f,dt){const ids=new Set(f.links.flatMap(l=>[l[0],l[1]]));
- for(const i of ids){const p=f.p[i],q=f.prev[i],v=p.clone().sub(q).multiplyScalar(.985);q.copy(p);p.add(v);p.y-=9.8*dt*dt}
- for(let k=0;k<5;k++){for(const[a,b,l]of f.links){const d=f.p[b].clone().sub(f.p[a]),n=d.length()||1;d.multiplyScalar((n-l)/n/2);f.p[a].add(d);f.p[b].sub(d)}
-  for(const i of ids){const p=f.p[i];if(p.y<.08){p.y=.08;f.prev[i].lerp(p,.3)}}}}
-function draw(f){for(const b of f.bones){const a=f.p[b.a],c=f.p[b.b],d=c.clone().sub(a),n=d.length();b.g.position.copy(a).addScaledVector(d,.5);b.g.quaternion.setFromUnitVectors(UP,d.normalize());b.c.scale.y=n}
- const h=f.bones[1];f.skull.position.copy(f.p[h.b]);f.skull.quaternion.copy(h.g.quaternion);if(!h.free)f.skull.rotation.set(0,f.yaw,0);
- for(const a of f.armor){a.mesh.position.copy(a.bone.g.position).addScaledVector(UP.clone().applyQuaternion(a.bone.g.quaternion),a.off*a.bone.c.scale.y);a.mesh.quaternion.copy(a.bone.g.quaternion);if(a.bone.name==='torso'&&!a.bone.free)a.mesh.rotation.set(0,f.yaw,0)}}
+function drop(obj,v){debris.push({obj,v:v.clone(),life:14,spin:V(rnd(-6,6),rnd(-6,6),rnd(-6,6))})}
+function physics(f,dt){const ids=new Set(f.links.flatMap(l=>[l[0],l[1]])),k=dt/(f.pdt||dt);f.pdt=dt;
+ for(const i of ids){const p=f.p[i],q=f.prev[i],v=p.clone().sub(q).multiplyScalar(.985*k);q.copy(p);p.add(v);p.y-=9.8*dt*dt}
+ const pins=hands.filter(h=>h.pin?.f===f);
+ for(let n=0;n<9;n++){for(const h of pins)f.p[h.pin.i].copy(h.last);for(const[a,b,l]of f.links){const d=f.p[b].clone().sub(f.p[a]),m=d.length()||1;d.multiplyScalar((m-l)/m/2);f.p[a].add(d);f.p[b].sub(d)}
+  for(const i of ids){const p=f.p[i],r=Math.hypot(p.x,p.z);if(p.y<.09){p.y=.09;f.prev[i].lerp(p,.12)}if(r>R){p.x*=R/r;p.z*=R/r}}}}
+const MX=new THREE.Matrix4();
+function draw(f){const fwd=V(Math.sin(f.yaw),0,Math.cos(f.yaw));for(const b of f.bones){const a=f.p[b.a],d=f.p[b.b].clone().sub(a),n=d.length()||.01,y=d.clone().divideScalar(n),z=(b.free?b.z:fwd).clone();z.addScaledVector(y,-z.dot(y));if(z.lengthSq()<1e-4)z.set(1,0,0);z.normalize();b.z=z;
+  b.g.position.copy(a).addScaledVector(d,.5);b.g.quaternion.setFromRotationMatrix(MX.makeBasis(y.clone().cross(z),y,z));b.c.scale.y=n}
+ const h=f.bones[1];f.skull.position.copy(f.p[h.b]);f.skull.quaternion.copy(h.g.quaternion);
+ for(const a of f.armor){const q=a.bone.g.quaternion;a.mesh.position.copy(a.bone.g.position).addScaledVector(V(0,1,0).applyQuaternion(q),a.off*a.bone.c.scale.y);a.mesh.quaternion.copy(q)}}
+// ---- damage, grabbing, debris ----
+function impact(){burst(3200,.3,.07);burst(170,.9,.2)}
+function tearArmor(f,a,v){f.armor.splice(f.armor.indexOf(a),1);drop(a.mesh,v);f.stumps.push({i:a.bone.a,t:4});f.flinch=1;spark(a.mesh.position,35);impact();clang();return debris[debris.length-1]}
+function tearLimb(f,b){const head=b.name==='head',side=b.name.slice(-1);f.stumps.push({i:head?1:side==='L'?11:12,t:8});f.flinch=1;
+ if(side==='R'&&!b.free)drop(f.weapon,V(0,1,0));sever(f,head?['head']:['arm'+side,'fore'+side]);impact();tone(90,.4);if(head){f.hp=0;die(f)}}
+function findPart(pos,range){let best=null,bd=range;const take=(d,o)=>{if(d<bd){bd=d;best=o}};
+ for(const d of debris)if(!d.held)take(d.obj.position.distanceTo(pos)-.08,{d});
+ for(const f of foes){for(const a of f.armor)take(a.mesh.position.distanceTo(pos)-.1,{f,a});for(const b of f.bones)if(b.name!=='leg'&&b.name!=='torso')take(near(pos,pos.clone().addScalar(.001),f.p[b.a],f.p[b.b])-b.r,{f,b})}return best}
+function holdItem(h,d){d.held=true;h.item=d;h.grip.attach(d.obj)}
+function tryGrab(h,pos){const t=findPart(pos,.13);if(!t)return;h.src?.gamepad?.hapticActuators?.[0]?.pulse(.6,50);if(t.d)holdItem(h,t.d);else h.pull={...t,start:pos.clone()}}
+function release(h){if(h.item){scene.attach(h.item.obj);h.item.held=false;h.item.v.copy(h.vel).clampLength(0,9);h.item.life=14;h.item=null}h.pull=h.pin=null}
+function hold(h){const q=h.pull;if(!q||h.last.distanceTo(q.start)<.15)return;h.pull=null;if(!foes.includes(q.f))return;
+ if(q.a){if(q.f.armor.includes(q.a))holdItem(h,tearArmor(q.f,q.a,V()))}else{if(!q.b.free){tearLimb(q.f,q.b);hud()}h.pin={f:q.f,i:q.b.b}}
+ h.src?.gamepad?.hapticActuators?.[0]?.pulse(1,120)}
+function rip(){const d=camera.getWorldDirection(V()),t=findPart(camera.getWorldPosition(V()).addScaledVector(d,1.3),.9);if(!t||t.d)return;const v=d.multiplyScalar(-2).setY(2);if(t.a)tearArmor(t.f,t.a,v);else if(!t.b.free){tearLimb(t.f,t.b);hud()}}
+function debrisStep(dt){while(debris.length>24){const i=debris.findIndex(d=>!d.held);if(i<0)break;dispose(debris[i].obj);debris.splice(i,1)}
+ for(const d of debris){if(d.held)continue;if((d.life-=dt)<0){dispose(d.obj);continue}const p=d.obj.position;d.v.y-=9.8*dt;p.addScaledVector(d.v,dt);
+  const w=d.spin.length();if(w>.1)d.obj.rotateOnAxis(d.spin.clone().divideScalar(w),w*dt);
+  if(p.y<.09){p.y=.09;d.v.y=d.v.y<-1?-d.v.y*.35:0;d.v.x*=.82;d.v.z*=.82;d.spin.multiplyScalar(.7)}
+  const r=Math.hypot(p.x,p.z);if(r>R-.2){p.x*=(R-.2)/r;p.z*=(R-.2)/r;d.v.x*=-.4;d.v.z*=-.4}
+  for(const f of foes){if(f.dead||p.y>1.8)continue;const x=p.x-f.pos.x,z=p.z-f.pos.z,m=Math.hypot(x,z);if(m<.3&&m>0){p.x=f.pos.x+x/m*.3;p.z=f.pos.z+z/m*.3;d.v.x*=-.3;d.v.z*=-.3}}}}
+const AN=96,agg=new THREE.BufferGeometry().setAttribute('position',new THREE.BufferAttribute(new Float32Array(AN*3),3));
+const arcs=new THREE.LineSegments(agg,new THREE.LineBasicMaterial({color:0xffb060,blending:THREE.AdditiveBlending,transparent:true}));arcs.frustumCulled=false;scene.add(arcs);
+function zaps(dt){const a=agg.attributes.position;let n=0;for(const f of foes){f.stumps=f.stumps.filter(q=>(q.t-=dt)>0);for(const q of f.stumps){const o=f.p[q.i];if(Math.random()<dt*7){spark(o,4);if(Math.random()<.2)tone(rnd(900,2200),.05,0,'square',.025)}
+  let p=o.clone();for(let k=0;k<4&&n<AN-1;k++){const e=p.clone().add(V(rnd(-.07,.07),rnd(-.07,.07),rnd(-.07,.07)));a.setXYZ(n++,p.x,p.y,p.z);a.setXYZ(n++,e.x,e.y,e.z);p=e}}}
+ agg.setDrawRange(0,n);a.needsUpdate=true}
 // segment distance (sampled, cheap)
 const L=new THREE.Line3(),Q=V();
 function near(a,b,c,d){let m=9;L.set(c,d);for(let i=0;i<=8;i++){const p=a.clone().lerp(b,i/8);m=Math.min(m,p.distanceTo(L.closestPointToPoint(p,true,Q)))}return m}
@@ -117,10 +163,10 @@ function combat(dt,head){const f=foe;sword.updateMatrixWorld();const base=pt(swo
    if(speed<1.8)continue;
    const bone=f.bones.find(o=>near(a,b,f.p[o.a],f.p[o.b])<o.r+.04);if(!bone)continue;
    f.hitCool=.35;buzz(.8,80);const dmg=Math.min(30,speed*4),ar=f.armor.find(x=>x.bone===bone);
-   if(ar){clang();spark(tip,25);ar.life-=dmg;if(ar.life<=0){f.armor.splice(f.armor.indexOf(ar),1);drop(ar.mesh,tip.clone().sub(oldTip).multiplyScalar(.4/dt).add(V(0,2,0)))}}
-   else{burst(700,.4,.15);spark(tip,18);bone.life-=dmg;if(!f.dead){f.hp-=dmg*(bone.name==='head'?1.3:.8);f.pos.addScaledVector(f.pos.clone().sub(head).setY(0).normalize(),.08)}
+   if(ar){clang();spark(tip,25);ar.life-=dmg;if(ar.life<=0){tearArmor(f,ar,tip.clone().sub(oldTip).multiplyScalar(.4/dt).add(V(0,2,0)))}}
+   else{impact();f.flinch=1;spark(tip,18);bone.life-=dmg;if(!f.dead){f.hp-=dmg*(bone.name==='head'?1.3:.8);f.pos.addScaledVector(f.pos.clone().sub(head).setY(0).normalize(),.08)}
     sv.copy(tip).sub(oldTip).divideScalar(dt);
-    if(bone.life<=0&&!bone.free){if(bone.name==='head'){sever(f,['head']);f.hp=0}else if(/L$/.test(bone.name))sever(f,['armL','foreL']);else if(/R$/.test(bone.name)){sever(f,['armR','foreR']);drop(f.weapon,V(0,1,0))}}
+    if(bone.life<=0&&!bone.free&&bone.name!=='leg'&&bone.name!=='torso')tearLimb(f,bone);
     if(f.hp<=0)die(f);hud()}
    break}}
  if(armed&&f.state==='strike'&&!f.hitDone&&hp>0&&near(eb,et,head,head.clone().setY(head.y-.7))<.24){f.hitDone=true;hp-=f.dmg;for(const h of hands)h.src?.gamepad?.hapticActuators?.[0]?.pulse(1,120);flash.material.opacity=.6;burst(200,.8,.2);if(hp<=0){msg='You fell. A or R: again';notify('Defeated',`Wave ${wave}, ${kills} robots. A or R`,60)}hud()}
@@ -129,7 +175,7 @@ function combat(dt,head){const f=foe;sword.updateMatrixWorld();const base=pt(swo
 function ai(dt,head){const f=foe;if(f.dead)return;
  const to=head.clone().sub(f.pos).setY(0),dist=to.length(),want=Math.atan2(to.x,to.z),armed=!f.bones[5].free;to.normalize();
  f.yaw+=Math.atan2(Math.sin(want-f.yaw),Math.cos(want-f.yaw))*Math.min(1,dt*6);
- f.t-=dt;f.cool-=dt;const step=V();let hand=[-.3,1.15,.4],dir=[0,.9,.4],rate=8;
+ f.t-=dt;f.anim+=dt;f.flinch=Math.max(0,f.flinch-dt*3);f.lean+=((f.state==='windup'?-.13:f.state==='strike'?.24:f.state==='stagger'?-.2:.04)-f.lean)*Math.min(1,dt*9);f.cool-=dt;const step=V();let hand=[-.3,1.15,.4],dir=[0,.9,.4],rate=8;
  if(f.state==='move'){
   if(hp<=0||!holder&&dist<2.5){}else if(dist>1.35||!armed&&dist<2.5)step.copy(to).multiplyScalar(armed?1.1:-.8);
   else step.set(to.z*f.side,0,-to.x*f.side).multiplyScalar(.45);
@@ -144,12 +190,12 @@ function ai(dt,head){const f=foe;if(f.dead)return;
   else{hand=[-.6,.9,.1];dir=[-.6,-.5,.3]}
   if(f.t<=0){if(f.state==='strike')f.cool=(1+Math.random()*1.5)/f.spd;f.state='move';f.t=.4}}
  f.pos.addScaledVector(step,dt*f.spd);const r=Math.hypot(f.pos.x,f.pos.z);if(r>R-1)f.pos.multiplyScalar((R-1)/r);
- f.phase+=step.length()*dt*7;f.hand.lerp(V(...hand),Math.min(1,dt*rate));f.dir.lerp(V(...dir).normalize(),Math.min(1,dt*rate));pose(f);
+ {const dx=f.pos.x-head.x,dz=f.pos.z-head.z,m=Math.hypot(dx,dz);if(m<.75&&m>0){f.pos.x=head.x+dx/m*.75;f.pos.z=head.z+dz/m*.75}}f.walk+=(Math.min(1,step.length())-f.walk)*Math.min(1,dt*8);f.phase+=step.length()*dt*6;f.hand.lerp(V(...hand),Math.min(1,dt*rate));f.dir.lerp(V(...dir).normalize(),Math.min(1,dt*rate));pose(f);
  if(armed){f.weapon.position.copy(f.p[6]);f.weapon.quaternion.setFromUnitVectors(V(0,0,-1),f.dir.clone().normalize().applyAxisAngle(UP,f.yaw))}}
 
 // input
 const keys={};let yaw=0,pitch=0,swing=1,desk=false,snapped=false,aWas=false;
-addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='KeyR')restart();if(e.code==='KeyG'){desk=!desk&&camera.getWorldPosition(V()).distanceTo(sword.position)<2.5;holder=desk?{}:null}});
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='KeyR')restart();if(e.code==='KeyE')rip();if(e.code==='KeyG'){desk=!desk&&camera.getWorldPosition(V()).distanceTo(sword.position)<2.5;holder=desk?{}:null}});
 addEventListener('keyup',e=>keys[e.code]=false);
 renderer.domElement.addEventListener('click',()=>{if(renderer.xr.isPresenting)return;if(!document.pointerLockElement)renderer.domElement.requestPointerLock();else swing=0});
 addEventListener('mousemove',e=>{if(document.pointerLockElement){yaw-=e.movementX*.0025;pitch=Math.max(-1.4,Math.min(1.4,pitch-e.movementY*.0025))}});
@@ -160,6 +206,7 @@ function input(dt,head){const move=V();
    const squeeze=g.buttons[1]?.pressed;curl(h,dt,squeeze||holder===h?1:0,g.buttons[0]?.value||0);
    if(squeeze&&!h.was&&!holder){sword.updateMatrixWorld();if(near(pt(sword,.12),pt(sword,-.4),pos,pos.clone().addScalar(.001))<.18){holder=h;sv.set(0,0,0);g.hapticActuators?.[0]?.pulse(.5,40);msg='Fight!';hud()}}
    if(!squeeze&&holder===h){holder=null;sv.copy(h.vel)}
+   if(squeeze&&!h.was&&holder!==h)tryGrab(h,pos);if(!squeeze&&h.was)release(h);
    h.was=squeeze;
    const x=g.axes[2]||0,y=g.axes[3]||0;
    if(h.src.handedness==='left'){if(Math.hypot(x,y)>.15){const q=camera.getWorldQuaternion(new THREE.Quaternion()),fw=V(0,0,-1).applyQuaternion(q).setY(0).normalize();move.addScaledVector(fw,-y).addScaledVector(V(-fw.z,0,fw.x),x)}}
@@ -222,12 +269,7 @@ const TN=14,tpos=new Float32Array(TN*6),tcol=new Float32Array(TN*6),tgeo=new THR
 for(let i=0;i<TN-1;i++){const a=i*2;tidx.push(a,a+1,a+2,a+1,a+3,a+2)}
 tgeo.setAttribute('position',new THREE.BufferAttribute(tpos,3));tgeo.setAttribute('color',new THREE.BufferAttribute(tcol,3));tgeo.setIndex(tidx);
 const trail=add(new THREE.Mesh(tgeo,basic({vertexColors:true})));trail.frustumCulled=false;
-function decorate(f){rune(f.weapon,0xff3018);const chest=f.armor[0].mesh,helm=f.armor[1].mesh;
- box(.1,.1,.02,M.fire,0,.05,.18,chest).rotation.z=.785;glow(0xff5a18,.45,chest).position.set(0,.05,.2);
- box(.46,.05,.37,M.brass,0,.19,0,chest);
- const cape=new THREE.Mesh(new THREE.PlaneGeometry(.55,1),new THREE.MeshLambertMaterial({color:0x8a0e18,emissive:0x200004,side:THREE.DoubleSide}));cape.position.set(0,-.3,-.23);cape.rotation.x=.14;chest.add(cape);
- for(const x of[-1,1]){const h=new THREE.Mesh(new THREE.ConeGeometry(.045,.34,6),M.brass);h.position.set(x*.17,.07,0);h.rotation.z=-x*.75;helm.add(h)}
- glow(0xff2810,.22,f.skull).position.z=.15}
+function decorate(f){rune(f.weapon,0xff3018)}
 function fx(dt,t){
  runes.rotation.z=t*.05;runes.material.opacity=.45+Math.sin(t*2)*.2;
  halos.forEach((h,i)=>h.scale.setScalar(1.5+Math.sin(t*13+i*3)*.15+rnd(0,.1)));lamps.forEach((l,i)=>l.intensity=14+Math.sin(t*11+i)*2+rnd(-1,1));
@@ -242,7 +284,7 @@ function fx(dt,t){
 let foes=[],wave=0,kills=0,queue=0,phase='wait',timer=0,lastSec=0;
 const left=()=>queue+foes.filter(f=>!f.dead).length;
 const shared=new Set(Object.values(M));
-function dispose(o){scene.remove(o);o.traverse(c=>{if(c.isMesh)c.geometry.dispose();if(c.material&&!shared.has(c.material))c.material.dispose()})}
+function dispose(o){o.removeFromParent();o.traverse(c=>{if(c.isMesh)c.geometry.dispose();if(c.material&&!shared.has(c.material))c.material.dispose()})}
 function removeFoe(f){[...f.bones.map(b=>b.g),...f.armor.map(a=>a.mesh),f.skull,f.weapon].forEach(o=>{if(!debris.some(d=>d.obj===o))dispose(o)})}
 function tone(freq,dur,delay=0,type='sawtooth',vol=.12){if(!ac)return;const t=ac.currentTime+delay,o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.value=freq;g.gain.setValueAtTime(.001,t);g.gain.exponentialRampToValueAtTime(vol,t+.05);g.gain.exponentialRampToValueAtTime(.001,t+dur);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+dur)}
 const nc=document.createElement('canvas');nc.width=512;nc.height=128;const nx=nc.getContext('2d'),ntex=new THREE.CanvasTexture(nc);ntex.colorSpace=THREE.SRGBColorSpace;
@@ -250,9 +292,9 @@ const note=new THREE.Mesh(new THREE.PlaneGeometry(1.2,.3),new THREE.MeshBasicMat
 function notify(a,b,sec=2.5){nx.clearRect(0,0,512,128);nx.fillStyle='rgba(20,12,16,.85)';nx.fillRect(0,0,512,128);nx.textAlign='center';nx.fillStyle='#ffd070';nx.font='bold 52px Georgia';nx.fillText(a,256,62);nx.fillStyle='#fff';nx.font='26px Georgia';nx.fillText(b,256,104);ntex.needsUpdate=true;noteT=sec;
  const h=camera.getWorldPosition(V()),d=camera.getWorldDirection(V()).setY(0).normalize();note.position.copy(h).addScaledVector(d,2);note.position.y=h.y+.25;note.lookAt(h.x,note.position.y,h.z);note.visible=true}
 function spawn(head){let p;for(let i=0;i<20;i++){const a=rnd(0,6.283);p=V(Math.sin(a)*7.5,0,Math.cos(a)*7.5);if(p.distanceTo(V(head.x,0,head.z))>5)break}
- const f=makeFoe(),k=wave-1;decorate(f);f.pos.copy(p);f.yaw=Math.atan2(head.x-p.x,head.z-p.z);
+ const f=makeFoe(KINDS[queue%3]),k=wave-1;decorate(f);f.pos.copy(p);f.yaw=Math.atan2(head.x-p.x,head.z-p.z);
  f.hp=Math.min(180,100+k*8);f.spd=Math.min(1.8,1+k*.07);f.dmg=Math.min(30,14+k*2);f.windup=Math.max(.4,.8-k*.04);f.guard=Math.min(.65,.38+k*.03);
- pose(f);pose(f);foes.push(f);queue--;spark(V(p.x,1,p.z),50)}
+ f.hp*=f.kind.hp;f.spd*=f.kind.spd;pose(f);pose(f);foes.push(f);queue--;spark(V(p.x,1,p.z),50)}
 function waves(dt,head){if(hp<=0)return;
  if(phase==='wait'){if(holder){phase='count';timer=3.99;lastSec=0;msg='Get ready'}}
  else if(phase==='fight'){if(queue&&foes.filter(f=>!f.dead).length<4)spawn(head);
@@ -265,20 +307,18 @@ function fight(dt,head){waves(dt,head);sword.updateMatrixWorld();const base=pt(s
  for(let i=0;i<foes.length;i++)for(let j=i+1;j<foes.length;j++){const a=foes[i],b=foes[j];if(a.dead||b.dead)continue;const d=a.pos.clone().sub(b.pos),n=d.length();if(n<.9){d.multiplyScalar((.9-n)/(n||1)/2);a.pos.add(d);b.pos.sub(d)}}
  foes=foes.filter(f=>f.gone>0||(removeFoe(f),false));debris=debris.filter(d=>d.life>0);
  oldBase.copy(base);oldTip.copy(tip);if((noteT-=dt)<=0)note.visible=false}
-function restart(){foes.forEach(removeFoe);debris.forEach(d=>dispose(d.obj));foes=[];debris=[];hp=100;wave=kills=queue=0;phase='wait';desk=false;note.visible=false;noteT=0;resetSword();msg='Pick up the sword to start';hud()}
+function restart(){for(const h of hands){h.item=h.pull=h.pin=null}foes.forEach(removeFoe);debris.forEach(d=>dispose(d.obj));foes=[];debris=[];hp=100;wave=kills=queue=0;phase='wait';desk=false;note.visible=false;noteT=0;resetSword();msg='Pick up the sword to start';hud()}
 
 // ---- knight gauntlets (grip space: -Z thumb side, +Y wrist) ----
 let steel,dark;
 function gauntlet(h,side){if(h.model){h.grip.remove(h.model);h.model.traverse(c=>c.geometry?.dispose())}
- if(!steel){const map=canvasTex(128,(g,n)=>{g.fillStyle='#aab2bd';g.fillRect(0,0,n,n);for(let i=0;i<500;i++){g.fillStyle=`rgba(${Math.random()<.5?'255,255,255':'30,30,40'},.22)`;g.fillRect(rnd(0,n),rnd(0,n),rnd(8,30),1)}g.strokeStyle='#4a505c';g.lineWidth=4;g.strokeRect(3,3,n-6,n-6);g.fillStyle='#d8dde6';for(const x of[14,114])for(const y of[14,114]){g.beginPath();g.arc(x,y,5,0,7);g.fill()}});
-  steel=new THREE.MeshPhongMaterial({map,specular:0xffffff,shininess:70,emissive:0x151a22});dark=mat(0x2a1c16);shared.add(steel).add(dark)}
- const m=h.model=new THREE.Group();h.grip.add(m);h.fingers=[];h.c=[0,0];
- box(.018,.085,.092,steel,side*.038,.012,.008,m);box(.022,.022,.1,M.brass,side*.033,-.033,.008,m);box(.03,.07,.08,dark,side*.03,.02,.008,m);
- const cuff=new THREE.Mesh(new THREE.CylinderGeometry(.038,.055,.11,10),steel);cuff.position.set(side*.022,.115,.008);m.add(cuff);
- const rim=new THREE.Mesh(new THREE.TorusGeometry(.054,.006,6,14),M.brass);rim.rotation.x=Math.PI/2;rim.position.set(side*.022,.17,.008);m.add(rim);
- const digit=(x,y,z,lens,w)=>{let p=m;const js=[];lens.forEach((len,i)=>{const j=new THREE.Group();j.position.set(i?0:x,i?-lens[i-1]:y,i?0:z);p.add(j);box(w-i*.002,len,w-i*.002,steel,0,-len/2,0,j);box(w,.006,w,M.brass,0,0,0,j);js.push(j);p=j});h.fingers.push({js,side})};
- [-.028,-.007,.014,.035].forEach((z,i)=>digit(side*.028,-.038,z,i===3?[.028,.022,.018]:[.033,.026,.022],.019));
- digit(-side*.012,.006,-.05,[.032,.026],.022);curl(h,1,0,0)}
+ const st=0xb6bfcc,br=0xc8963c,lt=0x38261c,m=h.model=new THREE.Group();h.grip.add(m);h.fingers=[];h.c=[0,0];const x=side*.022;
+ merged([P(B(.018,.085,.092),st,side*.038,.012,.008),P(B(.008,.05,.06),st,side*.05,.018,.008),P(B(.022,.022,.1),br,side*.033,-.033,.008),P(B(.03,.07,.08),lt,side*.03,.02,.008),
+  P(C(.036,.05,.09,10),st,x,.105,.008),P(T(.049,.006),br,x,.15,.008,Math.PI/2),P(C(.052,.044,.13,10),st,x,.22,.008),P(C(.043,.043,.03,10),lt,x,.3,.008),P(T(.053,.006),br,x,.28,.008,Math.PI/2),
+  ...[-.025,.04].flatMap(z=>[-.015,.04].map(y=>P(C(.005,.006,.006,6),br,side*.05,y,z,0,Math.PI/2)))],m);
+ const digit=(px,py,pz,lens,w)=>{let p=m;const js=[];lens.forEach((len,i)=>{const j=new THREE.Group();j.position.set(i?0:px,i?-lens[i-1]:py,i?0:pz);p.add(j);const q=w-i*.0018;merged([P(C(q*.52,q*.48,len*.92,7),st,0,-len/2,0),P(B(q*.5,len*.6,q*.85),st,side*q*.4,-len/2,0),P(C(q*.55,q*.55,q*1.05,7),br,0,0,0,Math.PI/2)],j);js.push(j);p=j});h.fingers.push({js,side})};
+ [-.028,-.007,.014,.035].forEach((z,i)=>digit(side*.028,-.038,z,i===3?[.028,.022,.018]:[.033,.026,.022],.02));
+ digit(-side*.012,.006,-.05,[.032,.026],.023);curl(h,1,0,0)}
 function curl(h,dt,grip,trig){if(!h.model)return;const k=Math.min(1,dt*20);h.c[0]+=(grip-h.c[0])*k;h.c[1]+=(trig-h.c[1])*k;
  h.fingers.forEach((f,n)=>{const c=n===0?Math.max(h.c[0],h.c[1]):h.c[0];f.js.forEach((j,i)=>j.rotation.z=-f.side*(n===4?.25+c*.55:(i?.25+c*.9:.2+c*.4)))})}
 
@@ -287,7 +327,7 @@ const clock=new THREE.Clock();
 renderer.setAnimationLoop(()=>{const dt=Math.max(.001,Math.min(clock.getDelta(),1/36));
  const head=camera.getWorldPosition(V());
  input(dt,head);camera.getWorldPosition(head);moveSword(dt);fight(dt,head);
- for(const d of debris){if((d.life-=dt)<0){dispose(d.obj);continue}d.v.y-=9.8*dt;d.obj.position.addScaledVector(d.v,dt);if(d.obj.position.y<.08){d.obj.position.y=.08;d.v.multiplyScalar(.5);d.v.y=Math.abs(d.v.y)}else d.obj.rotation.x+=dt*4}
+ for(const h of hands)hold(h);debrisStep(dt);zaps(dt);
  flames.forEach((f,i)=>f.scale.y=1+Math.sin(clock.elapsedTime*11+i*2)*.2);
  flash.material.opacity=Math.max(0,flash.material.opacity-dt*1.5);
  fx(dt,clock.elapsedTime);renderer.render(scene,camera)});
